@@ -1,96 +1,323 @@
-# pulse width vs pmt voltage
+
+# EXPERIMENT 4: PULSE WIDTH VS PMT VOLTAGE
 
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-import re # used for regex (extracting numbers from text)
-from scipy.ndimage import uniform_filter1d # used to smooth noise
+import re
 
-# processing data
-pulse_data = ["RSDS0008.csv","RSDS0009.csv","RSDS0010.csv","RSDS0011.csv","RSDS0012.csv","RSDS0013.csv","RSDS0018.csv","RSDS0019.csv","RSDS0020.csv","RSDS0023.csv","RSDS0024.csv","RSDS0025.csv","RSDS0029.csv","RSDS0030.csv","RSDS0031.csv","RSDS0035.csv","RSDS0036.csv","RSDS0037.csv","RSDS0041.csv","RSDS0042.csv","RSDS0043.csv","RSDS0046.csv","RSDS0047.csv","RSDS0048.csv","RSDS0052.csv","RSDS0053.csv","RSDS0054.csv","RSDS0058.csv","RSDS0059.csv","RSDS0060.csv","RSDS0064.csv","RSDS0065.csv","RSDS0066.csv","RSDS0070.csv","RSDS0071.csv","RSDS0072.csv","RSDS0076.csv","RSDS0077.csv","RSDS0078.csv","RSDS0082.csv","RSDS0083.csv","RSDS0084.csv"]
-noise_data = ["RSDS0002.csv","RSDS0003.csv","RSDS0004.csv","RSDS0005.csv","RSDS0006.csv","RSDS0007.csv","RSDS0008.csv","RSDS0009.csv","RSDS0010.csv", "RSDS0014.csv","RSDS0015.csv","RSDS0017.csv","RSDS0021.csv","RSDS0022.csv", "RSDS0026.csv","RSDS0027.csv","RSDS0028.csv", "RSDS0032.csv","RSDS0033.csv","RSDS0034.csv", "RSDS0038.csv","RSDS0039.csv","RSDS0040.csv", "RSDS0044.csv","RSDS0045.csv","RSDS0049.csv","RSDS0050.csv","RSDS0051.csv", "RSDS0055.csv","RSDS0056.csv","RSDS0057.csv", "RSDS0061.csv","RSDS0062.csv","RSDS0063.csv", "RSDS0067.csv","RSDS0068.csv","RSDS0069.csv", "RSDS0073.csv","RSDS0074.csv","RSDS0075.csv", "RSDS0079.csv","RSDS0080.csv", "RSDS0081.csv", "RSDS0085.csv", "RSDS0086.csv", "RSDS0087.csv"]
+from scipy.ndimage import uniform_filter1d
+from scipy.signal import find_peaks, peak_widths
+
+
+# reading data
+
+pulse_data = [
+    "RSDS0008.csv", "RSDS0009.csv", "RSDS0010.csv",
+    "RSDS0011.csv", "RSDS0012.csv", "RSDS0013.csv",
+    "RSDS0018.csv", "RSDS0019.csv", "RSDS0020.csv",
+    "RSDS0023.csv", "RSDS0024.csv", "RSDS0025.csv",
+    "RSDS0029.csv", "RSDS0030.csv", "RSDS0031.csv",
+    "RSDS0035.csv", "RSDS0036.csv", "RSDS0037.csv",
+    "RSDS0041.csv", "RSDS0042.csv", "RSDS0043.csv",
+    "RSDS0046.csv", "RSDS0047.csv", "RSDS0048.csv",
+    "RSDS0052.csv", "RSDS0053.csv", "RSDS0054.csv",
+    "RSDS0058.csv", "RSDS0059.csv", "RSDS0060.csv",
+    "RSDS0064.csv", "RSDS0065.csv", "RSDS0066.csv",
+    "RSDS0070.csv", "RSDS0071.csv", "RSDS0072.csv",
+    "RSDS0076.csv", "RSDS0077.csv", "RSDS0078.csv",
+    "RSDS0082.csv", "RSDS0083.csv", "RSDS0084.csv"
+]
+
+pmt_voltage = [
+    0.5,0.5,0.5, 0.6,0.6,0.6,
+    0.7,0.7,0.7, 0.8,0.8,0.8,
+    0.9,0.9,0.9, 1.0,1.0,1.0,
+    1.1,1.1,1.2, 1.2,1.2,1.3,
+    1.3,1.3,1.4, 1.4,1.4,1.5,
+    1.5,1.5,1.6, 1.6,1.6,1.7,
+    1.7,1.7,1.8, 1.8,1.8
+]
+
 folder = "data/raw/experiment3-5/"
+channels = ["ch1", "ch2", "ch0", "ch3"]
 
-# pmt voltage
-pmt_voltage = [0.5,0.5,0.5,0.6,0.6,0.6,0.7,0.7,0.7,0.8,0.8,0.8,0.9,0.9,0.9,1,1,1,1.1,1.1,1.2,1.2,1.2,1.3,1.3,1.3,1.4,1.4,1.4,1.5,1.5,1.5,1.6,1.6,1.6,1.7,1.7,1.7,1.8,1.8,1.8]
 
-# defining a function to read sample interval
-def read_params(pulse_data):
-    """Read the sample interval for a data file"""
-    dt = []
-    offsets = {} # dictionary
-    num = r"[+-]?\d+\.?\d*E[+-]\d+" # using a regex pattern
-    with open(pulse_data) as f:
-        for headers in range(11):
-            line = f.readline()
+# read sample interval
+def read_params(path):
+    """Extract the oscilloscope sample interval from the header."""
+
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?"
+
+    with open(path, "r") as f:
+        for line in f:
             if line.startswith("Sample Interval"):
-                dt = float(re.search("Analog:\s*("+ num +")", line).group(1)) # finds number after analog (sample interval)
-    return dt
+                match = re.search(
+                    r"Analog\s*:\s*(" + number + r")",
+                    line,
+                    re.IGNORECASE
+                )
 
-# define a function for determing time signal crosses threshold
-def crossing(i, t, vs, thresh, dt):
-    """Time at which the signal crosses thresh between sample i and i+1."""
-    return t[i] + (thresh - vs[i]) / (vs[i + 1] - vs[i]) * dt
+                if match:
+                    return float(match.group(1))
 
-results = {} # initialise results (dictionary)
+                # if the header format differs
+                match = re.search(number, line)
 
-# looping through files
-for file in pulse_data:
-    path = folder + file # define the path
+                if match:
+                    return float(match.group())
+
+    raise ValueError(f"Sample interval not found in {path}")
+
+
+# find pulse widths
+
+def find_pulse_widths(t, voltage, dt):
+    """
+    Detect individual pulses and calculate their FWHM.
+
+    Returns:
+        widths: array of pulse widths in seconds
+        smooth: smoothed voltage signal
+        baseline: estimated baseline
+        peaks: detected peak indices
+    """
+
+    # smoothing the signal to reduce high-frequency noise
+    smooth = uniform_filter1d(voltage, size=25)
+
+    # estimate baseline as median
+    baseline = np.median(smooth)
+
+    # remove baseline
+    signal = smooth - baseline
+
+    # find whether the pulse is positive or negative
+    if abs(signal.max()) >= abs(signal.min()):
+        signal = signal
+    else:
+        signal = -signal
+
+    # estimat noise using the difference between the original signal and its smoothed version
+    residual = voltage - smooth
+
+    noise = 1.4826 * np.median(
+        np.abs(residual - np.median(residual))
+    )
+
+    # minimum peak prominence
+    min_prominence = max(
+        5 * noise,
+        0.05 * np.max(signal)
+    )
+
+    # find individual pulses
+    peaks, properties = find_peaks(
+        signal,
+        prominence=min_prominence,
+        distance=5
+    )
+
+    if len(peaks) == 0:
+        return np.array([]), smooth, baseline, peaks
+
+    # calculate width at half prominence
+    # for isolated pulses returning to baseline, this approximates the FWHM.
+    widths_samples = peak_widths(
+        signal,
+        peaks,
+        rel_height=0.5
+    )[0]
+
+    # convert from samples to seconds
+    widths = widths_samples * dt
+
+    return widths, smooth, baseline, peaks
+
+
+# processing files
+
+# store individual file averages for each channel
+results = {
+    channel: {}
+    for channel in channels
+}
+
+# store a representative pulse for plotting
+representative = {}
+
+for file, V in zip(pulse_data, pmt_voltage):
+
+    path = folder + file
 
     dt = read_params(path)
 
-    # load the data
-    df = pd.read_csv(path, skiprows=12, header=None, names = ["t", "ch1","ch2","ch0","ch3"], usecols=[0,1,2,3,4]) # reorganised due to error in channel connection
-    
-    # building continuous time axis
-    t = df["t"].iloc[0] + np.arange(len(df))*dt
-    v = df["ch1"].to_numpy()
-    vs = uniform_filter1d(v,size=25)
+    # read oscilloscope CSV
+    df = pd.read_csv(
+        path,
+        skiprows=12,
+        header=None,
+        names=["t", "ch1", "ch2", "ch0", "ch3"],
+        usecols=[0,1,2,3,4]
+    )
 
-    # finding fwhm threshold
-    baseline = np.median(vs)
-    if (vs.max() - baseline) > (baseline - vs.min()):
-        peak = vs.max()
-    else:
-        peak = vs.min()
-    thresh = baseline + 0.5 * (peak - baseline)
+    # build continuous time axis
+    t = df["t"].iloc[0] + np.arange(len(df)) * dt
 
-    # setting boundaries
-    above = vs > thresh if peak > baseline else vs < thresh
-    edges = np.diff(above.astype(int))
-    rising = np.where(edges == 1)[0]
-    falling = np.where(edges == -1)[0]
+    print(f"\nProcessing {file} ({V:.1f} V)")
 
-    widths = [] # initialise widths
-    for r in rising:
-        f = falling[falling > r]
-        if len(f):
-            w = crossing(f[0], t, vs, thresh, dt) - crossing(r, t, vs, thresh, dt)
-            widths.append(w)
+    for channel in channels:
 
-    # printing widths if found
-    if widths:
-        results[file] = (np.mean(widths), np.std(widths), len(widths))
-        print(f"{file}: width = {np.mean(widths):.4e} s ± {np.std(widths):.2e} ({len(widths)} pulses)")
-    else:
-        print(f"{file}: no pulses found")
+        voltage = df[channel].to_numpy()
 
-volts = []
-widths = []
-errs = []
+        widths, smooth, baseline, peaks = find_pulse_widths(
+            t, voltage, dt
+        )
+
+        if len(widths) == 0:
+            print(f"  {channel}: no pulses detected")
+            continue
+
+        # store the average width and number of pulses
+        results[channel].setdefault(V, []).append(
+            np.mean(widths)
+        )
+
+        print(
+            f"  {channel}: "
+            f"{np.mean(widths)*1e9:.2f} ns "
+            f"+/- {np.std(widths)*1e9:.2f} ns "
+            f"({len(widths)} pulses)"
+        )
+
+        # save a representative pulse from the first successful recording of each channel
+        if channel not in representative:
+
+            peak = peaks[np.argmax(widths)]
+
+            representative[channel] = {
+                "t": t,
+                "voltage": voltage,
+                "smooth": smooth,
+                "peak": peak,
+                "dt": dt
+            }
 
 
-for file, V in zip(pulse_data, pmt_voltage):
-    if file in results:
-        mean_w, std_w, n = results[file]
-        volts.append(V)
-        widths.append(mean_w)
-        errs.append(std_w / np.sqrt(n))
+# calculate averages and uncertainties
 
-plt.errorbar(volts, np.array(widths) * 1e9, yerr=np.array(errs) * 1e9,fmt="o", capsize=3)
-plt.xlabel("PMT voltage (V)")
-plt.ylabel("Pulse width, FWHM (ns)")
-plt.title("Pulse width vs PMT voltage")
-plt.grid(True)
+summary = {
+    channel: {
+        "voltage": [],
+        "width": [],
+        "error": []
+    }
+    for channel in channels
+}
+
+for channel in channels:
+
+    for V in sorted(results[channel]):
+
+        # eacg value is the average width from one file
+        file_means = np.array(results[channel][V])
+
+        mean_width = np.mean(file_means)
+
+        # std error between independent recordings
+        if len(file_means) > 1:
+            error = np.std(file_means, ddof=1) / np.sqrt(
+                len(file_means)
+            )
+        else:
+            error = np.nan
+
+        summary[channel]["voltage"].append(V)
+        summary[channel]["width"].append(mean_width * 1e9)
+        summary[channel]["error"].append(error * 1e9)
+
+        print(
+            f"{channel}, {V:.1f} V: "
+            f"{mean_width*1e9:.2f} ns "
+            f"+/- {error*1e9:.2f} ns"
+        )
+
+
+# plot pulse width against pmt voltage in subplots
+
+fig, axes = plt.subplots(
+    2, 2,
+    figsize=(12, 9),
+    sharex=True
+)
+
+for ax, channel in zip(axes.flat, channels):
+
+    data = summary[channel]
+
+    ax.errorbar(
+        data["voltage"],
+        data["width"],
+        yerr=data["error"],
+        fmt="o",
+        capsize=4,
+        markersize=5
+    )
+
+    ax.set_title(f"Channel {channel}")
+    ax.set_xlabel("PMT voltage (V)")
+    ax.set_ylabel("Pulse width, FWHM (ns)")
+    ax.grid(True, alpha=0.4)
+
+fig.suptitle(
+    "Pulse Width vs PMT Voltage",
+    fontsize=15
+)
+
+plt.tight_layout()
+plt.show()
+
+
+# plot representative pulses
+
+fig, axes = plt.subplots(
+    2, 2,
+    figsize=(12, 8)
+)
+
+for ax, channel in zip(axes.flat, channels):
+
+    if channel not in representative:
+        continue
+
+    data = representative[channel]
+
+    t = data["t"]
+    voltage = data["voltage"]
+    peak = data["peak"]
+    dt = data["dt"]
+
+    # zoom in around the selected pulse
+    start = max(0, peak - 150)
+    end = min(len(t), peak + 250)
+
+    ax.plot(
+        (t[start:end] - t[peak]) * 1e9,
+        voltage[start:end],
+        label="Original signal"
+    )
+
+    ax.plot(
+        (t[start:end] - t[peak]) * 1e9,
+        data["smooth"][start:end],
+        label="Smoothed signal"
+    )
+
+    ax.set_title(f"Representative pulse: {channel}")
+    ax.set_xlabel("Time relative to peak (ns)")
+    ax.set_ylabel("Voltage (V)")
+    ax.grid(True, alpha=0.4)
+    ax.legend()
+
+plt.tight_layout()
 plt.show()

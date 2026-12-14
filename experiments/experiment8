@@ -1,0 +1,372 @@
+
+import re
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.optimize import curve_fit
+from bisect import bisect_right
+from itertools import islice
+
+# converting hexadecimal to decimal (using previous function)
+def hex_to_dec(h):
+    total = 0
+    for ch in h:
+        total = total * 16 + "0123456789ABCDEF".index(ch)
+    return total
+
+# reading and cleaning data
+
+file_path = "data/raw/test_run.txt"
+
+events = {}
+
+with open(file_path, "r") as file:
+    lines = islice(file, 43020, None)
+
+    for line in lines:
+        words = line.split()
+
+        if len(words) < 9:
+            continue
+
+        if not all(
+            re.fullmatch(r"[0-9A-Fa-f]+", word)
+            for word in words[:9]
+        ):
+            continue
+
+        clock = hex_to_dec(words[0])
+        timing_words = words[1:9]
+
+        if clock not in events:
+            events[clock] = [[], [], [], []]
+
+        for channel in range(4):
+
+            rising_word = hex_to_dec(
+                timing_words[channel * 2]
+            )
+
+            falling_word = hex_to_dec(
+                timing_words[channel * 2 + 1]
+            )
+
+            if rising_word & 32:
+                rising_count = rising_word & 31
+
+                events[clock][channel].append(
+                    ("RE", rising_count, rising_word)
+                )
+
+            if falling_word & 32:
+                falling_count = falling_word & 31
+
+                events[clock][channel].append(
+                    ("FE", falling_count, falling_word)
+                )
+
+
+print("Valid clock events found:", len(events), flush=True)
+
+
+# converting time information
+
+clock_period = 40
+fine_time = 1.25
+
+# store rising and falling edges separately by channel
+channel_rising = [[] for _ in range(4)]
+channel_falling = [[] for _ in range(4)]
+
+for clock in sorted(events):
+
+    for channel in range(4):
+
+        for edge_type, count, original_word in events[clock][channel]:
+
+            time_ns = clock * clock_period + count * fine_time
+
+            if edge_type == "RE":
+                channel_rising[channel].append(
+                    (time_ns, original_word)
+                )
+
+            else:
+                channel_falling[channel].append(time_ns)
+
+print("Timing conversion completed.", flush=True)
+
+
+# finding possible decay events
+
+decay_times_ns = []
+
+gate_window_ns = 10240
+
+channel_statistics = {}
+
+for channel in range(4):
+
+    # convert edge lists into arrays
+    rising_data = sorted(channel_rising[channel])
+    falling_times = np.sort(
+        np.asarray(channel_falling[channel], dtype=float)
+    )
+
+    if rising_data:
+        rising_times = np.array(
+            [item[0] for item in rising_data],
+            dtype=float
+        )
+
+        rising_words = np.array(
+            [item[1] for item in rising_data],
+            dtype=np.int64
+        )
+    else:
+        rising_times = np.array([], dtype=float)
+        rising_words = np.array([], dtype=np.int64)
+
+    # Bit 7 = 1: first rising edge
+    trigger_mask = (rising_words & 128) != 0
+
+    # Bit 7 = 0: possible second rising edge
+    decay_mask = (rising_words & 128) == 0
+
+    trigger_times = rising_times[trigger_mask]
+    decay_edge_times = rising_times[decay_mask]
+
+    # since each second rising edge can only be used once
+    used_decay_indices = set()
+
+    channel_decay_count = 0
+
+    # searching for first rising -> falling -> second rising
+    for first_rising in trigger_times:
+
+        # finding first falling edge after the first rising edge
+        falling_index = np.searchsorted(
+            falling_times,
+            first_rising,
+            side="right"
+        )
+
+        if falling_index >= len(falling_times):
+            continue
+
+        first_falling = falling_times[falling_index]
+
+        # finding first bit-7-zero rising edge after the falling edge
+        decay_index = np.searchsorted(
+            decay_edge_times,
+            first_falling,
+            side="right"
+        )
+
+        # checking following eligible rising edges
+        while decay_index < len(decay_edge_times):
+
+            second_rising = decay_edge_times[decay_index]
+
+            difference = second_rising - first_rising
+
+            if difference >= gate_window_ns:
+                break
+
+            if decay_index not in used_decay_indices:
+
+                if difference > 0:
+
+                    decay_times_ns.append(difference)
+
+                    used_decay_indices.add(decay_index)
+
+                    channel_decay_count += 1
+
+                    break
+
+            decay_index += 1
+
+    channel_statistics[channel] = {
+        "rising": len(rising_times),
+        "falling": len(falling_times),
+        "trigger": len(trigger_times),
+        "decays": channel_decay_count
+    }
+
+    print(
+        f"Channel {channel}: "
+        f"{len(rising_times)} rising edges, "
+        f"{len(falling_times)} falling edges, "
+        f"{len(trigger_times)} bit-7 trigger edges, "
+        f"{channel_decay_count} possible decays",
+        flush=True
+    )
+
+
+# convertin decay times into microseconds
+
+decay_times_us = (
+    np.asarray(decay_times_ns, dtype=float) / 1000
+)
+
+print("\nPossible decay events found:", len(decay_times_us))
+
+if len(decay_times_us) > 0:
+    print(
+        "First 10 decay times (microseconds):",
+        decay_times_us[:10]
+    )
+
+
+# creating the histogram
+
+if len(decay_times_us) < 5:
+
+    print("Not enough possible decay events to fit an exponential.")
+
+else:
+
+    gate_window_us = gate_window_ns / 1000
+
+    # 205 bins across the 10.24 microsecond window
+    bin_edges = np.linspace(0, gate_window_us, 206)
+
+    counts, bin_edges = np.histogram(
+        decay_times_us,
+        bins=bin_edges
+    )
+
+    bin_centres = (
+        bin_edges[:-1] + bin_edges[1:]
+    ) / 2
+
+    bin_width = bin_edges[1] - bin_edges[0]
+
+
+# exponetnial model fitted
+
+    def exponential_bin_counts(
+        bin_bounds, amplitude, tau, background
+    ):
+
+        lower_edges, upper_edges = bin_bounds
+
+        exponential_counts = amplitude * (
+            np.exp(-lower_edges / tau)
+            - np.exp(-upper_edges / tau)
+        )
+
+        return exponential_counts + background
+
+
+# exponential curve fitted
+
+    initial_tau = 2.0
+
+    initial_background = max(
+        np.median(counts[-20:]),
+        0.1
+    )
+
+    initial_amplitude = max(
+        np.sum(counts) / (
+            1 - np.exp(-gate_window_us / initial_tau)
+        ),
+        1
+    )
+
+    initial_guess = [
+        initial_amplitude,
+        initial_tau,
+        initial_background
+    ]
+
+    # poisson counting uncertainty
+    uncertainties = np.sqrt(
+        np.maximum(counts, 1)
+    )
+
+    fitted_counts = None
+
+    try:
+
+        parameters, covariance = curve_fit(
+            exponential_bin_counts,
+            (bin_edges[:-1], bin_edges[1:]),
+            counts,
+            p0=initial_guess,
+            sigma=uncertainties,
+            absolute_sigma=True,
+            bounds=(
+                [0, 0.001, 0],
+                [np.inf, 100, np.inf]
+            ),
+            maxfev=50000
+        )
+
+        amplitude, tau, background = parameters
+
+        parameter_uncertainties = np.sqrt(
+            np.maximum(np.diag(covariance), 0)
+        )
+
+        tau_uncertainty = parameter_uncertainties[1]
+
+        fitted_counts = exponential_bin_counts(
+            (bin_edges[:-1], bin_edges[1:]),
+            amplitude,
+            tau,
+            background
+        )
+
+        chi_squared = np.sum(
+            ((counts - fitted_counts) / uncertainties) ** 2
+        )
+
+        degrees_of_freedom = len(counts) - len(parameters)
+
+        reduced_chi_squared = (
+            chi_squared / degrees_of_freedom
+        )
+
+        print("\n----- EXPONENTIAL FIT RESULTS -----")
+
+        print(f"Fitted lifetime: {tau:.4f} microseconds")
+        print(f"Fit uncertainty: {tau_uncertainty:.4f} microseconds")
+        print(f"Background: {background:.2f} events per bin")
+        print(f"Reduced chi-squared: {reduced_chi_squared:.3f}")
+
+    except (RuntimeError, ValueError, FloatingPointError) as error:
+
+        print("Exponential fit failed:", error)
+
+
+# plotting histogram and fit
+
+    plt.figure(figsize=(10, 6))
+
+    plt.bar(
+        bin_centres,
+        counts,
+        width=bin_width,
+        alpha=0.6,
+        label="Measured possible decays"
+    )
+
+    if fitted_counts is not None:
+
+        plt.plot(
+            bin_centres,
+            fitted_counts,
+            linewidth=2,
+            label="Exponential fit"
+        )
+
+    plt.xlabel("Decay time (microseconds)")
+    plt.ylabel("Number of events per bin")
+    plt.title("Muon decay-time distribution")
+
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.show()
