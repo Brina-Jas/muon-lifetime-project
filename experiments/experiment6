@@ -1,0 +1,222 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+
+# reading data
+
+folder = "data/raw/experiment3-5/"
+channels = ["ch1", "ch2", "ch0", "ch3"]
+
+pulse_data = [
+    "RSDS0008.csv", "RSDS0009.csv", "RSDS0010.csv",
+    "RSDS0011.csv", "RSDS0012.csv", "RSDS0013.csv",
+    "RSDS0018.csv", "RSDS0019.csv", "RSDS0020.csv",
+    "RSDS0023.csv", "RSDS0024.csv", "RSDS0025.csv",
+    "RSDS0029.csv", "RSDS0030.csv", "RSDS0031.csv",
+    "RSDS0035.csv", "RSDS0036.csv", "RSDS0037.csv",
+    "RSDS0041.csv", "RSDS0042.csv", "RSDS0043.csv",
+    "RSDS0046.csv", "RSDS0047.csv", "RSDS0048.csv",
+    "RSDS0052.csv", "RSDS0053.csv", "RSDS0054.csv",
+    "RSDS0058.csv", "RSDS0059.csv", "RSDS0060.csv",
+    "RSDS0064.csv", "RSDS0065.csv", "RSDS0066.csv",
+    "RSDS0070.csv", "RSDS0071.csv", "RSDS0072.csv",
+    "RSDS0076.csv", "RSDS0077.csv", "RSDS0078.csv",
+    "RSDS0082.csv", "RSDS0083.csv", "RSDS0084.csv"
+]
+
+pmt_voltage = [
+    0.5,0.5,0.5, 0.6,0.6,0.6,
+    0.7,0.7,0.7, 0.8,0.8,0.8,
+    0.9,0.9,0.9, 1.0,1.0,1.0,
+    1.1,1.1,1.2, 1.2,1.2,1.3,
+    1.3,1.3,1.4, 1.4,1.4,1.5,
+    1.5,1.5,1.6, 1.6,1.6,1.7,
+    1.7,1.7,1.8, 1.8,1.8
+]
+
+# finding noise size
+
+def find_noise_size(voltage):
+    """
+    Calculate the size of electrical noise using
+    the standard deviation of the voltage signal.
+
+    Returns:
+        noise: standard deviation of voltage fluctuations
+        baseline: median voltage
+    """
+
+    # estimate baseline voltage
+    baseline = np.median(voltage)
+
+    # remove baseline
+    signal = voltage - baseline
+
+    # calculate noise size using std dev
+    noise = np.std(signal, ddof=1)
+
+    return noise, baseline
+
+
+# processing files
+
+# store individual file averages for each channel
+results = {
+    channel: {}
+    for channel in channels
+}
+
+# store a representative noise recording for plotting
+representative = {}
+
+for file, V in zip(pulse_data, pmt_voltage):
+
+    path = folder + file
+
+    # read oscilloscope CSV
+    df = pd.read_csv(
+        path,
+        skiprows=12,
+        header=None,
+        names=["t", "ch1", "ch2", "ch0", "ch3"],
+        usecols=[0, 1, 2, 3, 4]
+    )
+
+    print(f"\nProcessing {file} ({V:.1f} V)")
+
+    for channel in channels:
+
+        voltage = df[channel].to_numpy()
+
+        # calculate noise size
+        noise, baseline = find_noise_size(voltage)
+
+        # store noise measurement for each file
+        results[channel].setdefault(V, []).append(noise)
+
+        print(
+            f"  {channel}: "
+            f"{noise*1e3:.3f} mV"
+        )
+
+        # save a representative recording for plotting
+        if channel not in representative:
+
+            representative[channel] = {
+                "voltage": voltage,
+                "baseline": baseline
+            }
+
+
+# calculate averages and uncertainties
+
+summary = {
+    channel: {
+        "voltage": [],
+        "noise": [],
+        "error": []
+    }
+    for channel in channels
+}
+
+for channel in channels:
+
+    for V in sorted(results[channel]):
+
+        # each value is the noise size from one recording
+        file_means = np.array(results[channel][V])
+
+        # calculate average noise size
+        mean_noise = np.mean(file_means)
+
+        # calculate standard error between recordings
+        if len(file_means) > 1:
+            error = np.std(file_means, ddof=1) / np.sqrt(
+                len(file_means)
+            )
+        else:
+            error = np.nan
+
+        summary[channel]["voltage"].append(V)
+        summary[channel]["noise"].append(mean_noise * 1e3)
+        summary[channel]["error"].append(error * 1e3)
+
+        print(
+            f"{channel}, {V:.1f} V: "
+            f"{mean_noise*1e3:.3f} mV "
+            f"+/- {error*1e3:.3f} mV"
+        )
+
+
+# plot noise size against pmt voltage
+
+fig, axes = plt.subplots(
+    2, 2,
+    figsize=(12, 9),
+    sharex=True
+)
+
+for ax, channel in zip(axes.flat, channels):
+
+    data = summary[channel]
+
+    ax.errorbar(
+        data["voltage"],
+        data["noise"],
+        yerr=data["error"],
+        fmt="o",
+        capsize=4,
+        markersize=5
+    )
+
+    ax.set_title(f"Channel {channel}")
+    ax.set_xlabel("PMT voltage (V)")
+    ax.set_ylabel("Noise size, standard deviation (mV)")
+    ax.grid(True, alpha=0.4)
+
+fig.suptitle(
+    "Noise Size vs PMT Voltage",
+    fontsize=15
+)
+
+plt.tight_layout()
+plt.show()
+
+
+# plot representative noise recordings
+
+fig, axes = plt.subplots(
+    2, 2,
+    figsize=(12, 8)
+)
+
+for ax, channel in zip(axes.flat, channels):
+
+    if channel not in representative:
+        continue
+
+    data = representative[channel]
+
+    voltage = data["voltage"]
+    baseline = data["baseline"]
+
+    ax.plot(
+        voltage,
+        label="Original signal"
+    )
+
+    ax.axhline(
+        baseline,
+        linestyle="--",
+        label="Estimated baseline"
+    )
+
+    ax.set_title(f"Representative noise: {channel}")
+    ax.set_xlabel("Sample number")
+    ax.set_ylabel("Voltage (V)")
+    ax.grid(True, alpha=0.4)
+    ax.legend()
+
+plt.tight_layout()
+plt.show()
